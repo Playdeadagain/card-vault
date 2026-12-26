@@ -79,12 +79,12 @@
       </div>
       <div class="layout-row" id="layoutRow">
         <span class="live-dot">● LIVE</span>
-        <div class="mini-seg" id="layoutSeg"><button data-l="1">1 card</button><button data-l="4">2×2</button><button data-l="9" class="on">Binder 3×3</button></div>
+        <span class="muted small">Works at any angle</span>
       </div>
       <div class="cam" id="cam">
         <video id="camVideo" playsinline muted autoplay></video>
         <canvas id="camFreeze" class="hidden"></canvas>
-        <div class="live-grid hidden" id="liveGrid"></div>
+        <div class="live-layer hidden" id="liveLayer"><svg id="liveSvg"></svg><div id="liveTags"></div></div>
         <div class="guide" id="guide">
           <span class="c tl"></span><span class="c tr"></span><span class="c bl"></span><span class="c br"></span>
         </div>

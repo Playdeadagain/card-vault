@@ -1,10 +1,9 @@
 import { GAMES, createSearch, refreshCards, fetchRates, mtgNormalize, ygoNormalize } from './api.js';
 import { store, getOCR, readCard, readAll, startCamera, stopCamera, cameraOn, grabGuide, cardFromFile, thumbJPEG } from './scan.js';
 import { identifyPokemon, identifyMtg, identifyYgo, loadPokemonIndex, loadMtgNames } from './match.js';
-import { loadFingerprints, cardFeatures, match, areaSig, sigDiff } from './live.js';
 import { pkmnCard } from './api.js';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const KEY = 'cardvault:v1';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -491,13 +490,13 @@ async function enterScan() {
 function leaveScan() { stopLive(); if (cameraOn()) stopCamera($('#camVideo')); resetScanView(); }
 $('#camStart').addEventListener('click', () => enterScan());
 function resetScanView() {
-  const mp = $('#marketPill'); mp.classList.remove('on-card'); mp.style.left = mp.style.top = mp.style.right = '';
+  const mp = $('#marketPill'); mp.classList.remove('on-card'); mp.style.left = mp.style.top = mp.style.right = mp.style.transform = '';
   $('#camFreeze').classList.add('hidden');
   $('#guide').classList.remove('found', 'busy');
   $('#marketPill').classList.add('hidden');
   $('#camMsg').textContent = 'Hold one card inside the frame';
   $('#shutter').disabled = false;
-  if (typeof L !== 'undefined' && isLive()) { L.paused = false; setLiveUI(true); $('.live-dot').classList.remove('paused'); $('.live-dot').textContent = '● LIVE'; }
+  if (isLive()) { setPaused(false); setLiveUI(true); }
 }
 function freezeWith(canvas) {
   const f = $('#camFreeze'); f.width = canvas.width; f.height = canvas.height;
@@ -517,22 +516,9 @@ $('#photoInput').addEventListener('change', async (e) => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f || scanning) return;
   try {
-    const card = await cardFromFile(f); freezeWith(card);
-    if (isLive()) {
-      stopLive(); $('#liveGrid').classList.add('hidden');
-      const db = L.db || await loadFingerprints();
-      const res = match(db, cardFeatures(card, 0, 0, card.width, card.height));
-      if (res[0] && res[0].score <= ACCEPT + 2) {
-        const same = L.names ? res.filter((r) => L.names.get(r.id) === L.names.get(res[0].id)) : res;
-        const cards = (await Promise.all(same.slice(0, 6).map((r) => cachedCard(r.id).catch(() => null)))).filter(Boolean);
-        sheetOnClose = () => { resetScanView(); startLive(); };
-        openFlip({ cards, confident: res[0].score <= SURE, photo: thumbJPEG(card), showPill: true });
-        return;
-      }
-    }
-    runScan(card, true);
-  }
-  catch (err) { toast('Could not open that photo'); }
+    if (isLive()) { $('#scanStatus').textContent = 'Looking at your photo…'; if (await livePhoto(f)) { $('#scanStatus').textContent = 'Tap a card for details.'; return; } }
+    const card = await cardFromFile(f); freezeWith(card); runScan(card, true); // read the text instead
+  } catch (err) { toast('Could not open that photo'); resetScanView(); }
 });
 $('#typeBtn').addEventListener('click', () => { $(`#searchGame [data-g=${scanGame}]`).click(); goto('search'); });
 
@@ -792,148 +778,212 @@ $('#flipList').addEventListener('click', (e) => {
   const f = S.flips.find((x) => x.uid === b.dataset.fid); if (f) showListed(f);
 });
 
-// ---------------- LIVE video mode (Pokémon): recognise every card in view by its artwork ----------------
-const L = { layout: 9, cells: [], running: false, paused: false, timer: 0, rr: 0, db: null, names: null };
-const cardCache = new Map();
-async function cachedCard(id) {
-  if (!cardCache.has(id)) cardCache.set(id, pkmnCard(id).catch((e) => { cardCache.delete(id); throw e; }));
+// ---------------- LIVE video mode (Pokémon): price tags stick to every card the camera sees ----------------
+const L = { running: false, paused: false, worker: null, ready: null, busy: false, seq: 0, tracks: [], els: new Map(), view: null, stamp: 0 };
+const cardCache = new Map(), cardNow = new Map(); // promises / loaded cards
+function cachedCard(id) {
+  if (!cardCache.has(id)) cardCache.set(id, pkmnCard(id).then((c) => { cardNow.set(id, c); return c; }).catch((e) => { setTimeout(() => cardCache.delete(id), 3000); throw e; }));
   return cardCache.get(id);
 }
 const isLive = () => scanGame === 'pokemon';
-$('#layoutSeg').addEventListener('click', (e) => {
-  const b = e.target.closest('button'); if (!b) return;
-  L.layout = +b.dataset.l; $$('#layoutSeg button').forEach((x) => x.classList.toggle('on', x === b));
-  buildGrid();
-});
-function gridGeometry() {
-  const B = $('#cam').getBoundingClientRect();
-  const cols = L.layout === 1 ? 1 : L.layout === 4 ? 2 : 3, rows = cols;
-  const gap = 0.035; // gap relative to cell width
-  const aspect = 63 / 88;
-  // fit grid (cols x rows of card-shaped cells) into 94% x 92% of the camera box
-  let cw = (B.width * 0.94) / (cols + gap * (cols - 1));
-  let ch = cw / aspect;
-  if (ch * rows + cw * gap * (rows - 1) > B.height * 0.92) { ch = (B.height * 0.92) / (rows + (gap * aspect) * (rows - 1)); cw = ch * aspect; }
-  const g = cw * gap, W = cols * cw + (cols - 1) * g, H = rows * ch + (rows - 1) * g;
-  const x0 = (B.width - W) / 2, y0 = (B.height - H) / 2, cells = [];
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) cells.push({ x: x0 + c * (cw + g), y: y0 + r * (ch + g), w: cw, h: ch });
-  return { B, cells };
-}
-function buildGrid() {
-  const { cells } = gridGeometry();
-  L.cells = cells.map((r) => ({ ...r, id: null, card: null, cands: null, sig: null, pending: null }));
-  $('#liveGrid').innerHTML = L.cells.map((c, i) => `<div class="cell" data-cell="${i}" style="left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px"></div>`).join('');
-  updateTop();
-}
-// camera-box pixels -> video pixels (video is shown with object-fit: cover)
-function toVideo(v, B, r) {
-  const vw = v.videoWidth, vh = v.videoHeight, s = Math.max(B.width / vw, B.height / vh);
-  const ox = (B.width - vw * s) / 2, oy = (B.height - vh * s) / 2;
-  return [(r.x - ox) / s, (r.y - oy) / s, r.w / s, r.h / s];
-}
 function setLiveUI(on) {
   $('#cam').classList.toggle('live', on);
-  $('#liveGrid').classList.toggle('hidden', !on);
+  $('#liveLayer').classList.toggle('hidden', !on);
   $('#guide').classList.toggle('hidden', on);
   $('#layoutRow').classList.toggle('hidden', !on);
   $('#shutter').classList.toggle('pause', on && !L.paused);
-  $('#camMsg').textContent = on ? 'Point at a binder page or cards' : 'Hold one card inside the frame';
-  if (on) requestAnimationFrame(buildGrid);
+  $('#camMsg').textContent = on ? '' : 'Hold one card inside the frame';
+}
+function loadLive() {
+  if (!L.ready) {
+    L.ready = (async () => {
+      const idx = await loadPokemonIndex(store);
+      const w = new Worker('live-worker.js');
+      await new Promise((ok, no) => {
+        w.onmessage = ({ data }) => (data.type === 'ready' ? ok() : no(new Error(data.message)));
+        w.onerror = (e) => no(new Error(e.message || 'scanner could not start'));
+        w.postMessage({ type: 'init', names: idx.rows.map((r) => [r[0], idx.names[r[2]]]) });
+      });
+      w.onmessage = ({ data }) => onLiveResult(data);
+      w.onerror = () => { L.busy = false; };
+      L.worker = w;
+    })().catch((e) => { L.ready = null; throw e; });
+  }
+  return L.ready;
 }
 async function startLive() {
   setLiveUI(true);
   const st = $('#scanStatus');
-  if (!L.db) {
-    st.textContent = 'Loading card database (first time, about 1 MB)…';
-    try { [L.db] = await Promise.all([loadFingerprints(), loadPokemonIndex(store).then((idx) => { L.names = new Map(idx.rows.map((r) => [r[0], idx.names[r[2]]])); })]); }
-    catch (e) { st.textContent = 'Could not load the card database. Check your internet. ' + e.message; return; }
-  }
-  st.textContent = 'Live: hold steady, prices appear on each card. Tap a card for details.';
-  L.paused = false; $('#shutter').classList.add('pause'); $('.live-dot').classList.remove('paused');
-  if (!L.running) { L.running = true; liveTick(); }
+  if (!L.worker) st.textContent = 'Getting the live scanner ready (first time takes a moment)…';
+  try { await loadLive(); } catch (e) { st.textContent = 'Could not start the live scanner. Check your internet and reopen Scan. ' + e.message; return; }
+  if (!isLive() || !$('#view-scan').classList.contains('active')) return; // left meanwhile
+  st.textContent = 'Point at your cards. Tap one for details.';
+  if (!L.running) { L.running = true; L.worker.postMessage({ type: 'reset' }); liveLoop(); follow(); }
 }
-function stopLive() { L.running = false; clearTimeout(L.timer); }
-function liveTick() {
+function stopLive() { L.running = false; L.seq++; L.busy = false; clearLive(); nudge(0, 0); }
+function clearLive() { L.tracks = []; drawLive(); }
+
+// send the visible part of the camera picture to the background thread, one frame at a time
+const mkGrab = () => { const c = document.createElement('canvas'); return { c, g: c.getContext('2d', { willReadFrequently: true }), small: null }; };
+let shown = mkGrab(), sent = mkGrab(); // picture the visible tags belong to / picture being worked on
+const tiny = mkGrab(), TW = 80, REACH = 12;
+function visiblePart(v, B) {
+  const s = Math.max(B.width / v.videoWidth, B.height / v.videoHeight), sw = B.width / s, sh = B.height / s;
+  return [(v.videoWidth - sw) / 2, (v.videoHeight - sh) / 2, sw, sh];
+}
+function tinyGray(v, part, B) {
+  const h = Math.round((TW * B.height) / B.width);
+  if (tiny.c.width !== TW || tiny.c.height !== h) { tiny.c.width = TW; tiny.c.height = h; }
+  tiny.g.drawImage(v, ...part, 0, 0, TW, h);
+  const d = tiny.g.getImageData(0, 0, TW, h).data, o = new Float32Array(TW * h); let m = 0;
+  for (let i = 0; i < o.length; i++) m += o[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+  m /= o.length; for (let i = 0; i < o.length; i++) o[i] -= m;
+  return { o, h };
+}
+// how far the picture slid between two tiny frames; diff = how unalike they still are after lining up
+function slide(a, b) {
+  const { h } = a, cost = (dx, dy) => {
+    let sum = 0, n = 0;
+    for (let y = Math.max(0, -dy); y < Math.min(h, h - dy); y += 2) for (let x = Math.max(0, -dx) + (y >> 1 & 1); x < Math.min(TW, TW - dx); x += 2) { sum += Math.abs(a.o[y * TW + x] - b.o[(y + dy) * TW + x + dx]); n++; }
+    return sum / n;
+  };
+  let best = [0, 0, cost(0, 0)];
+  for (let dy = -REACH; dy <= REACH; dy += 2) for (let dx = -REACH; dx <= REACH; dx += 2) { const c = cost(dx, dy); if (c < best[2]) best = [dx, dy, c]; }
+  const [mx, my] = best;
+  for (let dy = my - 1; dy <= my + 1; dy++) for (let dx = mx - 1; dx <= mx + 1; dx++) { const c = cost(dx, dy); if (c < best[2]) best = [dx, dy, c]; }
+  const sub = (l, c, r) => { const q = l + r - 2 * c; return q > 0 ? Math.max(-0.5, Math.min(0.5, (l - r) / (2 * q))) : 0; };
+  const [x, y, c] = best;
+  return { dx: x + sub(cost(x - 1, y), c, cost(x + 1, y)), dy: y + sub(cost(x, y - 1), c, cost(x, y + 1)), diff: c };
+}
+function nudge(x, y, hide) {
+  const tr = `${x.toFixed(1)}px ${y.toFixed(1)}px`;
+  for (const id of ['#liveSvg', '#liveTags', '#marketPill']) { const st = $(id).style; st.translate = tr; st.opacity = hide ? 0 : ''; }
+}
+// between results: keep the tags glued on while the camera moves, hide them the moment the scene changes
+let lastFollow = 0;
+function follow() { if (L.running) { requestAnimationFrame(follow); if (performance.now() - lastFollow > 30) follow1(); } }
+function follow1() {
+  if (L.paused || !L.tracks.length || !shown.small) return;
+  const v = $('#camVideo'); if (!v.videoWidth || v.readyState < 2) return;
+  lastFollow = performance.now();
+  const B = $('#cam').getBoundingClientRect(); if (!B.width) return;
+  const cur = tinyGray(v, visiblePart(v, B), B); if (cur.h !== shown.small.h) return;
+  const m = slide(shown.small, cur), k = B.width / TW;
+  nudge(m.dx * k, m.dy * k, m.diff > 26);
+}
+function liveLoop() {
   if (!L.running) return;
-  try { if (!L.paused && cameraOn() && $('#camVideo').videoWidth && L.db) liveStep(); } catch (e) { console.warn(e); }
-  L.timer = setTimeout(liveTick, 120);
-}
-const ACCEPT = 17, SURE = 11, GAP = 2.5;
-function liveStep() {
   const v = $('#camVideo'), B = $('#cam').getBoundingClientRect();
-  // 1) notice cards that moved/changed and clear them
-  for (const c of L.cells) {
-    const [sx, sy, sw, sh] = toVideo(v, B, c);
-    const sig = areaSig(v, sx, sy, sw, sh);
-    if (c.id && sigDiff(sig, c.sig) > 24) { c.id = null; c.card = null; c.cands = null; c.pending = null; c.tries = 0; renderCell(c); }
-    c.now = sig;
+  if (L.busy && performance.now() - L.stamp > 8000) L.busy = false; // never get stuck
+  if (!L.busy && !L.paused && cameraOn() && v.videoWidth && v.readyState >= 2 && B.width) {
+    const part = visiblePart(v, B), w = 640, h = Math.round((w * B.height) / B.width);
+    if (sent.c.width !== w || sent.c.height !== h) { sent.c.width = w; sent.c.height = h; }
+    sent.g.drawImage(v, ...part, 0, 0, w, h); sent.small = tinyGray(v, part, B);
+    const buf = sent.g.getImageData(0, 0, w, h).data.buffer;
+    L.busy = true; L.stamp = performance.now();
+    L.worker.postMessage({ type: 'frame', seq: ++L.seq, w, h, buf }, [buf]);
   }
-  // 2) identify one unknown card per tick (round-robin keeps the UI smooth)
-  const todo = L.cells.map((c, i) => i).filter((i) => !L.cells[i].id);
-  if (!todo.length) return;
-  const i = todo[L.rr++ % todo.length], c = L.cells[i];
-  const el = $(`[data-cell="${i}"]`); el?.classList.add('scanning');
-  const [sx, sy, sw, sh] = toVideo(v, B, c);
-  // cards that haven't matched yet are also tried slightly rotated (crooked in the sleeve / phone tilted)
-  const ROTS = [0, -4, 4, -8, 8];
-  c.tries = (c.tries || 0) + 1;
-  const res = match(L.db, cardFeatures(v, sx, sy, sw, sh, { rot: c.pending ? c.pendingRot : ROTS[(c.tries - 1) % ROTS.length] }));
-  const usedRot = c.pending ? c.pendingRot : ROTS[(c.tries - 1) % ROTS.length];
-  el?.classList.remove('scanning');
-  const best = res[0];
-  const name = (id) => L.names?.get(id);
-  const other = res.find((r) => name(r.id) !== name(best.id));
-  const gap = other ? other.score - best.score : 99;
-  if (!best || best.score > ACCEPT || gap < GAP) { c.pending = null; return; }
-  if (best.score > SURE && c.pending !== best.id) { c.pending = best.id; c.pendingRot = usedRot; return; } // confirm on a second look
-  c.id = best.id; c.sig = c.now; c.cands = res.filter((r) => r.score <= ACCEPT + 4 && name(r.id) === name(best.id)).map((r) => r.id);
-  cachedCard(best.id).then((card) => { if (c.id === best.id) { c.card = card; renderCell(c); updateTop(); } }).catch(() => { c.id = null; });
+  setTimeout(liveLoop, L.busy ? 25 : 60);
+}
+function onLiveResult(m) {
+  if (m.seq !== L.seq) return; // from before a pause/stop
+  L.busy = false;
+  if (m.type === 'error') { console.warn(m.message); L.photoDone?.([]); return; }
+  if (m.type === 'photo') { L.photoDone?.(m.tracks); return; }
+  if (L.paused || !L.running) return;
+  const k = $('#cam').getBoundingClientRect().width / m.w;
+  [shown, sent] = [sent, shown];
+  L.tracks = m.tracks.filter((t) => t.id).map((t) => ({ ...t, q: t.q.map((p) => [p[0] * k, p[1] * k]) }));
+  drawLive(); lastFollow = 0; follow1();
 }
 const tagValue = (card) => { const v = bestVariant(card); return toCAD(v.amount, v.cur); };
-function renderCell(c) {
-  const el = $(`[data-cell="${L.cells.indexOf(c)}"]`); if (!el) return;
-  el.classList.toggle('id', !!c.card);
-  el.dataset.id = c.card ? c.id : '';
-  const val = c.card ? tagValue(c.card) : null;
-  el.innerHTML = c.card ? `<span class="tag">${val == null ? '?' : money(val)}</span>` : '';
-  if (!c.card) el.classList.remove('best');
-}
-function updateTop() {
+function drawLive() {
+  const svg = $('#liveSvg'), tags = $('#liveTags'), alive = new Set();
   let top = null;
-  for (const c of L.cells) if (c.card) { const v = tagValue(c.card) ?? -1; if (!top || v > top.v) top = { c, v }; }
-  L.cells.forEach((c, i) => $(`[data-cell="${i}"]`)?.classList.toggle('best', !!top && c === top.c && top.v > 0));
+  for (const t of L.tracks) {
+    alive.add(t.key);
+    t.card = cardNow.get(t.id); if (!t.card) cachedCard(t.id).then(() => drawLive()).catch(() => {});
+    t.v = t.card ? tagValue(t.card) : null;
+    if (t.v != null && (!top || t.v > top.v)) top = t;
+  }
+  for (const [k, e] of L.els) if (!alive.has(k)) { e.halo.remove(); e.poly.remove(); e.tag.remove(); L.els.delete(k); }
+  for (const t of L.tracks) {
+    let e = L.els.get(t.key);
+    if (!e) {
+      const mk = () => svg.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'polygon'));
+      e = { halo: mk(), poly: mk(), tag: tags.appendChild(document.createElement('button')) };
+      e.halo.setAttribute('class', 'halo'); e.tag.className = 'tag'; e.poly.dataset.key = e.tag.dataset.key = t.key;
+      L.els.set(t.key, e);
+    }
+    const pts = t.q.map((p) => p.map((n) => n.toFixed(1)).join(',')).join(' ');
+    e.halo.setAttribute('points', pts); e.poly.setAttribute('points', pts);
+    const win = t === top && top.v > 0;
+    e.poly.setAttribute('class', win ? 'card win' : 'card'); e.halo.classList.toggle('on', win);
+    e.tag.classList.toggle('win', win); e.poly.dataset.id = t.id;
+    const txt = !t.card ? '…' : t.v == null ? 'No price' : money(t.v);
+    if (e.tag.textContent !== txt) e.tag.textContent = txt;
+    const cx = t.q.reduce((s, p) => s + p[0], 0) / 4, cy = t.q.reduce((s, p) => s + p[1], 0) / 4;
+    e.tag.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px) translate(-50%, -50%)`;
+  }
   const pill = $('#marketPill');
-  if (top && top.v > 0 && isLive() && !$('#liveGrid').classList.contains('hidden')) {
+  if (top && top.v > 0 && isLive()) {
     $('#marketPillVal').textContent = money(top.v);
-    const B = $('#cam').getBoundingClientRect();
     pill.classList.add('on-card'); pill.classList.remove('hidden');
-    const pw = pill.offsetWidth;
-    pill.style.left = Math.min(B.width - pw - 6, Math.max(6, top.c.x + top.c.w / 2 - pw / 2)) + 'px';
-    pill.style.top = Math.max(6, top.c.y - pill.offsetHeight * 0.55) + 'px';
-    pill.style.right = 'auto';
-  } else pill.classList.add('hidden');
+    const B = $('#cam').getBoundingClientRect(), pw = pill.offsetWidth, ph = pill.offsetHeight, xs = top.q.map((p) => p[0]), y = Math.min(top.q[0][1], top.q[1][1]);
+    pill.style.right = 'auto'; pill.style.left = '0'; pill.style.top = '0';
+    pill.style.transform = `translate(${Math.min(B.width - pw - 6, Math.max(6, (Math.min(...xs) + Math.max(...xs)) / 2 - pw / 2)).toFixed(1)}px, ${Math.max(6, y - ph * 0.8).toFixed(1)}px)`;
+  } else if (isLive()) pill.classList.add('hidden');
 }
 function setPaused(p) {
   L.paused = p;
   $('#shutter').classList.toggle('pause', !p);
   $('.live-dot').classList.toggle('paused', p);
   $('.live-dot').textContent = p ? '❚❚ PAUSED' : '● LIVE';
-  if (p) { const v = $('#camVideo'); if (v.videoWidth) { const f = document.createElement('canvas'); f.width = v.videoWidth; f.height = v.videoHeight; f.getContext('2d').drawImage(v, 0, 0); freezeWith(f); } }
-  else $('#camFreeze').classList.add('hidden');
-  $('#camMsg').textContent = p ? 'Paused. Tap a card, or the button to go live again' : 'Point at a binder page or cards';
+  $('#camFreeze').classList.remove('contain');
+  if (p) {
+    // freeze the exact picture the tags were computed on, so they line up
+    L.seq++; L.busy = false;
+    nudge(0, 0);
+    if (shown.small) freezeWith(shown.c);
+  } else { $('#camFreeze').classList.add('hidden'); clearLive(); }
+  $('#camMsg').textContent = p ? 'Paused. Tap a card, or the button to go live again' : '';
 }
-$('#liveGrid').addEventListener('click', async (e) => {
-  const el = e.target.closest('.cell'); if (!el) return;
-  const c = L.cells[+el.dataset.cell]; if (!c?.card) return;
-  setPaused(true);
-  const others = await Promise.all((c.cands || []).filter((id) => id !== c.id).slice(0, 6).map((id) => cachedCard(id).catch(() => null)));
-  const v = $('#camVideo'), B = $('#cam').getBoundingClientRect(), [sx, sy, sw, sh] = toVideo(v, B, c);
-  const shot = document.createElement('canvas'); shot.width = Math.round(sw); shot.height = Math.round(sh);
-  shot.getContext('2d').drawImage($('#camFreeze').classList.contains('hidden') ? v : $('#camFreeze'), sx, sy, sw, sh, 0, 0, shot.width, shot.height);
+async function openTrack(t) {
+  if (!t) return;
+  if (!L.paused) setPaused(true);
+  let card; try { card = await cachedCard(t.id); } catch { toast('Could not load that card. Check your internet.'); return; }
+  const others = await Promise.all(t.cands.filter((id) => id !== t.id).slice(0, 6).map((id) => cachedCard(id).catch(() => null)));
   sheetOnClose = () => setPaused(false);
-  openFlip({ cards: [c.card, ...others.filter(Boolean)], confident: true, photo: thumbJPEG(shot), showPill: false });
-});
-window.addEventListener('resize', () => { if (isLive() && !$('#liveGrid').classList.contains('hidden')) buildGrid(); });
+  openFlip({ cards: [card, ...others.filter(Boolean)], confident: true, photo: cutOut(t), showPill: false });
+}
+// picture of just this card, for the listing
+function cutOut(t) {
+  const f = $('#camFreeze'), B = $('#cam').getBoundingClientRect(), fit = f.classList.contains('contain') ? Math.min : Math.max;
+  const s = fit(B.width / f.width, B.height / f.height), ox = (B.width - f.width * s) / 2, oy = (B.height - f.height * s) / 2;
+  const xs = t.q.map((p) => (p[0] - ox) / s), ys = t.q.map((p) => (p[1] - oy) / s), x = Math.max(0, Math.min(...xs)), y = Math.max(0, Math.min(...ys));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.min(f.width, Math.max(...xs)) - x); c.height = Math.max(1, Math.min(f.height, Math.max(...ys)) - y);
+  c.getContext('2d').drawImage(f, x, y, c.width, c.height, 0, 0, c.width, c.height);
+  return thumbJPEG(c);
+}
+$('#liveLayer').addEventListener('click', (e) => { const k = e.target.closest('[data-key]')?.dataset.key; if (k) openTrack(L.tracks.find((t) => String(t.key) === k)); });
+
+// a photo from the library: same tags, on the still picture. Returns false if nothing was recognised.
+async function livePhoto(file) {
+  await loadLive();
+  const url = URL.createObjectURL(file), img = new Image(); img.src = url; await img.decode();
+  const k = Math.min(1, 1100 / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+  setPaused(true); clearLive(); freezeWith(c); $('#camFreeze').classList.add('contain'); $('#camOff').classList.add('hidden');
+  const buf = g.getImageData(0, 0, c.width, c.height).data.buffer;
+  const tracks = await new Promise((ok) => { L.photoDone = ok; L.worker.postMessage({ type: 'photo', seq: ++L.seq, w: c.width, h: c.height, buf }, [buf]); });
+  L.photoDone = null;
+  if (!tracks.length) return false;
+  const B = $('#cam').getBoundingClientRect(), s = Math.min(B.width / c.width, B.height / c.height), ox = (B.width - c.width * s) / 2, oy = (B.height - c.height * s) / 2;
+  L.tracks = tracks.map((t) => ({ ...t, q: t.q.map((p) => [p[0] * s + ox, p[1] * s + oy]) })); drawLive();
+  if (tracks.length === 1) openTrack(L.tracks[0]);
+  return true;
+}
 
 // ---------------- Boot ----------------
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;

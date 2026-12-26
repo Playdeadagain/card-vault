@@ -1,8 +1,8 @@
 // One-time build: fingerprint every Pokémon card image so the phone can recognise cards by their artwork.
-// Output: ../fp/pokemon.bin (56 bytes per card: 8-byte hash + 48-byte colour) and ../fp/pokemon-ids.json
+// Output: ../fp/pokemon-v2.bin (56 bytes per card: 8-byte hash + 48-byte colour) and ../fp/pokemon-ids-v2.json
 // Re-run after new sets come out. Images are cached so re-runs only download new cards.
 import sharp from 'sharp'; import fs from 'node:fs';
-import { phash, ART } from '../fingerprint.js';
+import { feature, tables, CW, CH } from '../recognize.js';
 const cache = process.argv[2] || './imgcache'; fs.mkdirSync(cache, { recursive: true });
 fs.mkdirSync('../fp', { recursive: true });
 const all = await (await fetch('https://api.tcgdex.net/v2/en/cards')).json();
@@ -18,13 +18,9 @@ async function getImg(c) {
   return null;
 }
 async function feat(buf) {
-  const { data, info } = await sharp(buf).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-  const W = info.width, H = info.height;
-  const ext = { left: Math.round(W * ART.x), top: Math.round(H * ART.y), width: Math.round(W * ART.w), height: Math.round(H * ART.h) };
-  const base = sharp(data, { raw: { width: W, height: H, channels: 3 } }).extract(ext);
-  const g = await base.clone().resize(32, 32, { fit: 'fill' }).grayscale().raw().toBuffer();
-  const c = await base.clone().resize(4, 4, { fit: 'fill' }).raw().toBuffer();
-  return { h: phash(Float32Array.from(g)), c };
+  const px = await sharp(buf).ensureAlpha().resize(CW, CH, { fit: 'fill' }).raw().toBuffer();
+  const f = feature(tables(px));
+  return { h: f.h, c: Buffer.from(f.c) };
 }
 const out = new Array(cards.length); let i = 0, done = 0, fail = 0; const t0 = Date.now();
 await Promise.all(Array.from({ length: 12 }, async () => {
@@ -37,6 +33,6 @@ await Promise.all(Array.from({ length: 12 }, async () => {
 const ok = out.filter(Boolean);
 const bin = Buffer.alloc(ok.length * 56);
 ok.forEach((r, k) => { bin.writeUInt32BE(r.h[0], k * 56); bin.writeUInt32BE(r.h[1], k * 56 + 4); r.c.copy(bin, k * 56 + 8, 0, 48); });
-fs.writeFileSync('../fp/pokemon.bin', bin);
-fs.writeFileSync('../fp/pokemon-ids.json', JSON.stringify({ built: new Date().toISOString(), ids: ok.map((r) => r.id) }));
+fs.writeFileSync('../fp/pokemon-v2.bin', bin);
+fs.writeFileSync('../fp/pokemon-ids-v2.json', JSON.stringify({ built: new Date().toISOString(), ids: ok.map((r) => r.id) }));
 console.log(`DONE ${ok.length} fingerprints, ${fail} failed, ${(bin.length / 1024).toFixed(0)} KB`);
