@@ -1,6 +1,6 @@
 // Offline support: app shell cached, card images cached, API responses network-first with cached fallback.
-const V = 'cv-1.1.0';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'api.js', 'match.js', 'scan.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const V = 'cv-1.2.0';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'api.js', 'match.js', 'scan.js', 'live.js', 'fingerprint.js', 'fp/pokemon.bin', 'fp/pokemon-ids.json', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(V + '-shell').then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

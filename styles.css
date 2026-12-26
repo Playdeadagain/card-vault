@@ -257,3 +257,29 @@ select { background: var(--card); border: 0; border-radius: 10px; padding: 7px 8
 
 .cands b { display: block; color: #4ade80; font-size: 11px; margin-top: 3px; }
 .flip-row.profit b.prompt { font-size: 14px; font-weight: 600; color: #888; }
+
+/* ---------- Live (video) mode ---------- */
+.layout-row { display: flex; align-items: center; justify-content: space-between; margin: -2px 0 8px; }
+.live-dot { color: #ef4444; font-size: 12px; font-weight: 800; letter-spacing: .06em; animation: pulse 1.6s ease-in-out infinite; }
+.live-dot.paused { color: var(--muted); animation: none; }
+.mini-seg { display: flex; background: var(--card); border-radius: 10px; padding: 2px; }
+.mini-seg button { padding: 5px 10px; font-size: 12px; font-weight: 700; color: var(--muted); border-radius: 8px; }
+.mini-seg button.on { background: var(--card2); color: var(--text); }
+.cam.live { aspect-ratio: auto; height: calc(100vh - 330px); height: calc(100dvh - 330px); max-height: none; }
+.live-grid { position: absolute; inset: 0; pointer-events: none; }
+.live-grid .cell { position: absolute; border-radius: 10px; border: 1.5px dashed rgba(255, 255, 255, .35); pointer-events: auto; transition: box-shadow .25s, border-color .25s; }
+.live-grid .cell.id { border: 2px solid rgba(255, 255, 255, .75); border-style: solid; }
+.live-grid .cell.best { border: 3px solid #22c55e; }
+/* glow drawn as rings (no blurred shadow: blurred shadows over live video can blank the video on some browsers) */
+.live-grid .cell.best::before, .live-grid .cell.best::after { content: ''; position: absolute; border-radius: 14px; pointer-events: none; }
+.live-grid .cell.best::before { inset: -7px; border: 4px solid rgba(34, 197, 94, .45); }
+.live-grid .cell.best::after { inset: -12px; border: 4px solid rgba(34, 197, 94, .18); border-radius: 18px; }
+.live-grid .tag { position: absolute; left: 50%; bottom: 8%; transform: translateX(-50%); background: rgba(17, 20, 26, .86); color: #fff; font-weight: 800; font-size: 13px; padding: 4px 8px; border-radius: 8px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, .5); animation: pop .25s cubic-bezier(.2, 1.4, .4, 1); font-variant-numeric: tabular-nums; }
+.live-grid .cell.best .tag { background: #22c55e; color: #04210f; }
+.live-grid .cell.scanning:not(.best)::after { content: ''; position: absolute; left: 6%; right: 6%; height: 2px; background: linear-gradient(90deg, transparent, #7c5cff, transparent); top: 10%; animation: sweep .7s ease-in-out infinite alternate; }
+@keyframes sweep { to { top: 88%; } }
+.shutter.pause span { border-radius: 8px; transform: scale(.55); background: #ef4444; }
+
+.market-pill.on-card { padding: 5px 11px; border-radius: 12px; z-index: 3; pointer-events: none; }
+.market-pill.on-card b { font-size: 19px; }
+.market-pill.on-card small { font-size: 11px; }

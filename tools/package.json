@@ -1,0 +1,6 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "Builds fp/pokemon.bin (card artwork fingerprints). Run: npm install sharp && node build-fingerprints.mjs",
+  "dependencies": { "sharp": "^0.35.0" }
+}

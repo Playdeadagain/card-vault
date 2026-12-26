@@ -1,8 +1,10 @@
 import { GAMES, createSearch, refreshCards, fetchRates, mtgNormalize, ygoNormalize } from './api.js';
 import { store, getOCR, readCard, readAll, startCamera, stopCamera, cameraOn, grabGuide, cardFromFile, thumbJPEG } from './scan.js';
 import { identifyPokemon, identifyMtg, identifyYgo, loadPokemonIndex, loadMtgNames } from './match.js';
+import { loadFingerprints, cardFeatures, match, areaSig, sigDiff } from './live.js';
+import { pkmnCard } from './api.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const KEY = 'cardvault:v1';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -253,7 +255,12 @@ async function loadMore(token = searchToken) {
     $('#retryBtn').onclick = () => loadMore(token);
   }
 }
-function bestVariant(c) { return c.variants.find((v) => v.amount != null) || c.variants[0]; }
+// the standard printing (normal, else holo) is shown by default; special versions are one tap away
+const STD = ['normal', 'holofoil', 'usd', 'any', 'cm-normal', 'unlimitedHolofoil', '1stEditionHolofoil'];
+function bestVariant(c) {
+  for (const k of STD) { const v = c.variants.find((x) => x.key === k && x.amount != null); if (v) return v; }
+  return c.variants.find((v) => v.amount != null) || c.variants[0];
+}
 function tile(c, i) {
   const v = bestVariant(c);
   const owned = S.holdings.filter((h) => h.game === c.game && h.cardId === c.cardId).reduce((a, h) => a + h.qty, 0);
@@ -449,7 +456,8 @@ const SCAN_TIP = 'Tip: good light, card flat, name and number readable.';
 $('#scanGame').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   scanGame = b.dataset.g; $$('#scanGame button').forEach((x) => x.classList.toggle('on', x === b));
-  prepareScanner();
+  resetScanView();
+  if (isLive()) startLive(); else { stopLive(); setLiveUI(false); prepareScanner(); }
 });
 let readyFor = {};
 async function prepareScanner() {
@@ -468,7 +476,7 @@ async function prepareScanner() {
   }
 }
 async function enterScan() {
-  prepareScanner();
+  if (isLive()) startLive(); else { setLiveUI(false); prepareScanner(); }
   if (cameraOn()) return;
   try {
     await startCamera($('#camVideo'));
@@ -480,14 +488,16 @@ async function enterScan() {
     $('#camOff').classList.remove('hidden');
   }
 }
-function leaveScan() { if (cameraOn()) stopCamera($('#camVideo')); resetScanView(); }
+function leaveScan() { stopLive(); if (cameraOn()) stopCamera($('#camVideo')); resetScanView(); }
 $('#camStart').addEventListener('click', () => enterScan());
 function resetScanView() {
+  const mp = $('#marketPill'); mp.classList.remove('on-card'); mp.style.left = mp.style.top = mp.style.right = '';
   $('#camFreeze').classList.add('hidden');
   $('#guide').classList.remove('found', 'busy');
   $('#marketPill').classList.add('hidden');
   $('#camMsg').textContent = 'Hold one card inside the frame';
   $('#shutter').disabled = false;
+  if (typeof L !== 'undefined' && isLive()) { L.paused = false; setLiveUI(true); $('.live-dot').classList.remove('paused'); $('.live-dot').textContent = '● LIVE'; }
 }
 function freezeWith(canvas) {
   const f = $('#camFreeze'); f.width = canvas.width; f.height = canvas.height;
@@ -496,6 +506,7 @@ function freezeWith(canvas) {
 $('#shutter').addEventListener('click', () => {
   if (scanning) return;
   if (!cameraOn()) { enterScan(); return; }
+  if (isLive()) { setPaused(!L.paused); return; }
   try {
     const { frame, card } = grabGuide($('#camVideo'), $('#cam'), $('#guide'));
     freezeWith(frame);
@@ -505,7 +516,22 @@ $('#shutter').addEventListener('click', () => {
 $('#photoInput').addEventListener('change', async (e) => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f || scanning) return;
-  try { const card = await cardFromFile(f); freezeWith(card); runScan(card, true); }
+  try {
+    const card = await cardFromFile(f); freezeWith(card);
+    if (isLive()) {
+      stopLive(); $('#liveGrid').classList.add('hidden');
+      const db = L.db || await loadFingerprints();
+      const res = match(db, cardFeatures(card, 0, 0, card.width, card.height));
+      if (res[0] && res[0].score <= ACCEPT + 2) {
+        const same = L.names ? res.filter((r) => L.names.get(r.id) === L.names.get(res[0].id)) : res;
+        const cards = (await Promise.all(same.slice(0, 6).map((r) => cachedCard(r.id).catch(() => null)))).filter(Boolean);
+        sheetOnClose = () => { resetScanView(); startLive(); };
+        openFlip({ cards, confident: res[0].score <= SURE, photo: thumbJPEG(card), showPill: true });
+        return;
+      }
+    }
+    runScan(card, true);
+  }
   catch (err) { toast('Could not open that photo'); }
 });
 $('#typeBtn').addEventListener('click', () => { $(`#searchGame [data-g=${scanGame}]`).click(); goto('search'); });
@@ -765,6 +791,149 @@ $('#flipList').addEventListener('click', (e) => {
   const b = e.target.closest('.hold'); if (!b) return;
   const f = S.flips.find((x) => x.uid === b.dataset.fid); if (f) showListed(f);
 });
+
+// ---------------- LIVE video mode (Pokémon): recognise every card in view by its artwork ----------------
+const L = { layout: 9, cells: [], running: false, paused: false, timer: 0, rr: 0, db: null, names: null };
+const cardCache = new Map();
+async function cachedCard(id) {
+  if (!cardCache.has(id)) cardCache.set(id, pkmnCard(id).catch((e) => { cardCache.delete(id); throw e; }));
+  return cardCache.get(id);
+}
+const isLive = () => scanGame === 'pokemon';
+$('#layoutSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  L.layout = +b.dataset.l; $$('#layoutSeg button').forEach((x) => x.classList.toggle('on', x === b));
+  buildGrid();
+});
+function gridGeometry() {
+  const B = $('#cam').getBoundingClientRect();
+  const cols = L.layout === 1 ? 1 : L.layout === 4 ? 2 : 3, rows = cols;
+  const gap = 0.035; // gap relative to cell width
+  const aspect = 63 / 88;
+  // fit grid (cols x rows of card-shaped cells) into 94% x 92% of the camera box
+  let cw = (B.width * 0.94) / (cols + gap * (cols - 1));
+  let ch = cw / aspect;
+  if (ch * rows + cw * gap * (rows - 1) > B.height * 0.92) { ch = (B.height * 0.92) / (rows + (gap * aspect) * (rows - 1)); cw = ch * aspect; }
+  const g = cw * gap, W = cols * cw + (cols - 1) * g, H = rows * ch + (rows - 1) * g;
+  const x0 = (B.width - W) / 2, y0 = (B.height - H) / 2, cells = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) cells.push({ x: x0 + c * (cw + g), y: y0 + r * (ch + g), w: cw, h: ch });
+  return { B, cells };
+}
+function buildGrid() {
+  const { cells } = gridGeometry();
+  L.cells = cells.map((r) => ({ ...r, id: null, card: null, cands: null, sig: null, pending: null }));
+  $('#liveGrid').innerHTML = L.cells.map((c, i) => `<div class="cell" data-cell="${i}" style="left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px"></div>`).join('');
+  updateTop();
+}
+// camera-box pixels -> video pixels (video is shown with object-fit: cover)
+function toVideo(v, B, r) {
+  const vw = v.videoWidth, vh = v.videoHeight, s = Math.max(B.width / vw, B.height / vh);
+  const ox = (B.width - vw * s) / 2, oy = (B.height - vh * s) / 2;
+  return [(r.x - ox) / s, (r.y - oy) / s, r.w / s, r.h / s];
+}
+function setLiveUI(on) {
+  $('#cam').classList.toggle('live', on);
+  $('#liveGrid').classList.toggle('hidden', !on);
+  $('#guide').classList.toggle('hidden', on);
+  $('#layoutRow').classList.toggle('hidden', !on);
+  $('#shutter').classList.toggle('pause', on && !L.paused);
+  $('#camMsg').textContent = on ? 'Point at a binder page or cards' : 'Hold one card inside the frame';
+  if (on) requestAnimationFrame(buildGrid);
+}
+async function startLive() {
+  setLiveUI(true);
+  const st = $('#scanStatus');
+  if (!L.db) {
+    st.textContent = 'Loading card database (first time, about 1 MB)…';
+    try { [L.db] = await Promise.all([loadFingerprints(), loadPokemonIndex(store).then((idx) => { L.names = new Map(idx.rows.map((r) => [r[0], idx.names[r[2]]])); })]); }
+    catch (e) { st.textContent = 'Could not load the card database. Check your internet. ' + e.message; return; }
+  }
+  st.textContent = 'Live: hold steady, prices appear on each card. Tap a card for details.';
+  L.paused = false; $('#shutter').classList.add('pause'); $('.live-dot').classList.remove('paused');
+  if (!L.running) { L.running = true; liveTick(); }
+}
+function stopLive() { L.running = false; clearTimeout(L.timer); }
+function liveTick() {
+  if (!L.running) return;
+  try { if (!L.paused && cameraOn() && $('#camVideo').videoWidth && L.db) liveStep(); } catch (e) { console.warn(e); }
+  L.timer = setTimeout(liveTick, 120);
+}
+const ACCEPT = 17, SURE = 11, GAP = 2.5;
+function liveStep() {
+  const v = $('#camVideo'), B = $('#cam').getBoundingClientRect();
+  // 1) notice cards that moved/changed and clear them
+  for (const c of L.cells) {
+    const [sx, sy, sw, sh] = toVideo(v, B, c);
+    const sig = areaSig(v, sx, sy, sw, sh);
+    if (c.id && sigDiff(sig, c.sig) > 24) { c.id = null; c.card = null; c.cands = null; c.pending = null; c.tries = 0; renderCell(c); }
+    c.now = sig;
+  }
+  // 2) identify one unknown card per tick (round-robin keeps the UI smooth)
+  const todo = L.cells.map((c, i) => i).filter((i) => !L.cells[i].id);
+  if (!todo.length) return;
+  const i = todo[L.rr++ % todo.length], c = L.cells[i];
+  const el = $(`[data-cell="${i}"]`); el?.classList.add('scanning');
+  const [sx, sy, sw, sh] = toVideo(v, B, c);
+  // cards that haven't matched yet are also tried slightly rotated (crooked in the sleeve / phone tilted)
+  const ROTS = [0, -4, 4, -8, 8];
+  c.tries = (c.tries || 0) + 1;
+  const res = match(L.db, cardFeatures(v, sx, sy, sw, sh, { rot: c.pending ? c.pendingRot : ROTS[(c.tries - 1) % ROTS.length] }));
+  const usedRot = c.pending ? c.pendingRot : ROTS[(c.tries - 1) % ROTS.length];
+  el?.classList.remove('scanning');
+  const best = res[0];
+  const name = (id) => L.names?.get(id);
+  const other = res.find((r) => name(r.id) !== name(best.id));
+  const gap = other ? other.score - best.score : 99;
+  if (!best || best.score > ACCEPT || gap < GAP) { c.pending = null; return; }
+  if (best.score > SURE && c.pending !== best.id) { c.pending = best.id; c.pendingRot = usedRot; return; } // confirm on a second look
+  c.id = best.id; c.sig = c.now; c.cands = res.filter((r) => r.score <= ACCEPT + 4 && name(r.id) === name(best.id)).map((r) => r.id);
+  cachedCard(best.id).then((card) => { if (c.id === best.id) { c.card = card; renderCell(c); updateTop(); } }).catch(() => { c.id = null; });
+}
+const tagValue = (card) => { const v = bestVariant(card); return toCAD(v.amount, v.cur); };
+function renderCell(c) {
+  const el = $(`[data-cell="${L.cells.indexOf(c)}"]`); if (!el) return;
+  el.classList.toggle('id', !!c.card);
+  el.dataset.id = c.card ? c.id : '';
+  const val = c.card ? tagValue(c.card) : null;
+  el.innerHTML = c.card ? `<span class="tag">${val == null ? '?' : money(val)}</span>` : '';
+  if (!c.card) el.classList.remove('best');
+}
+function updateTop() {
+  let top = null;
+  for (const c of L.cells) if (c.card) { const v = tagValue(c.card) ?? -1; if (!top || v > top.v) top = { c, v }; }
+  L.cells.forEach((c, i) => $(`[data-cell="${i}"]`)?.classList.toggle('best', !!top && c === top.c && top.v > 0));
+  const pill = $('#marketPill');
+  if (top && top.v > 0 && isLive() && !$('#liveGrid').classList.contains('hidden')) {
+    $('#marketPillVal').textContent = money(top.v);
+    const B = $('#cam').getBoundingClientRect();
+    pill.classList.add('on-card'); pill.classList.remove('hidden');
+    const pw = pill.offsetWidth;
+    pill.style.left = Math.min(B.width - pw - 6, Math.max(6, top.c.x + top.c.w / 2 - pw / 2)) + 'px';
+    pill.style.top = Math.max(6, top.c.y - pill.offsetHeight * 0.55) + 'px';
+    pill.style.right = 'auto';
+  } else pill.classList.add('hidden');
+}
+function setPaused(p) {
+  L.paused = p;
+  $('#shutter').classList.toggle('pause', !p);
+  $('.live-dot').classList.toggle('paused', p);
+  $('.live-dot').textContent = p ? '❚❚ PAUSED' : '● LIVE';
+  if (p) { const v = $('#camVideo'); if (v.videoWidth) { const f = document.createElement('canvas'); f.width = v.videoWidth; f.height = v.videoHeight; f.getContext('2d').drawImage(v, 0, 0); freezeWith(f); } }
+  else $('#camFreeze').classList.add('hidden');
+  $('#camMsg').textContent = p ? 'Paused. Tap a card, or the button to go live again' : 'Point at a binder page or cards';
+}
+$('#liveGrid').addEventListener('click', async (e) => {
+  const el = e.target.closest('.cell'); if (!el) return;
+  const c = L.cells[+el.dataset.cell]; if (!c?.card) return;
+  setPaused(true);
+  const others = await Promise.all((c.cands || []).filter((id) => id !== c.id).slice(0, 6).map((id) => cachedCard(id).catch(() => null)));
+  const v = $('#camVideo'), B = $('#cam').getBoundingClientRect(), [sx, sy, sw, sh] = toVideo(v, B, c);
+  const shot = document.createElement('canvas'); shot.width = Math.round(sw); shot.height = Math.round(sh);
+  shot.getContext('2d').drawImage($('#camFreeze').classList.contains('hidden') ? v : $('#camFreeze'), sx, sy, sw, sh, 0, 0, shot.width, shot.height);
+  sheetOnClose = () => setPaused(false);
+  openFlip({ cards: [c.card, ...others.filter(Boolean)], confident: true, photo: thumbJPEG(shot), showPill: false });
+});
+window.addEventListener('resize', () => { if (isLive() && !$('#liveGrid').classList.contains('hidden')) buildGrid(); });
 
 // ---------------- Boot ----------------
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
