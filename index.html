@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0f14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Card Vault">
+  <title>Card Vault</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <h1 id="title">Portfolio</h1>
+    <button id="refreshBtn" class="icon-btn" aria-label="Refresh prices">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <!-- PORTFOLIO -->
+    <section id="view-portfolio" class="view active">
+      <div id="installTip" class="install-tip hidden">
+        <b>Install on your iPhone:</b> tap <span class="share-ico">⬆︎</span> Share, then <b>Add to Home Screen</b>.
+        <button class="x" data-dismiss="installTip" aria-label="Dismiss">✕</button>
+      </div>
+
+      <div class="hero">
+        <div class="hero-label">Portfolio value <span class="cur-pill">CAD</span></div>
+        <div id="totalValue" class="hero-value">$0.00</div>
+        <div id="totalChange" class="hero-change"></div>
+        <div id="updatedAt" class="hero-sub"></div>
+        <div id="progress" class="progress hidden"><div></div></div>
+      </div>
+
+      <div class="chart-card">
+        <svg id="chart" viewBox="0 0 340 120" preserveAspectRatio="none"></svg>
+        <div id="chartEmpty" class="chart-empty">Your value history builds up each day prices are refreshed.</div>
+        <div class="ranges" id="ranges">
+          <button data-r="7">1W</button><button data-r="30" class="on">1M</button><button data-r="90">3M</button><button data-r="365">1Y</button><button data-r="0">All</button>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div><span id="statCards">0</span><small>Cards</small></div>
+        <div><span id="statUnique">0</span><small>Unique</small></div>
+        <div><span id="statCost">$0</span><small>Paid</small></div>
+      </div>
+
+      <div class="list-tools">
+        <div class="chips" id="gameFilter">
+          <button data-g="all" class="on">All</button><button data-g="pokemon">Pokémon</button><button data-g="mtg">Magic</button><button data-g="ygo">Yu-Gi-Oh!</button>
+        </div>
+        <select id="sortSel" aria-label="Sort">
+          <option value="value">Value ↓</option>
+          <option value="gain">Gain ↓</option>
+          <option value="name">Name A–Z</option>
+          <option value="recent">Recently added</option>
+        </select>
+      </div>
+
+      <div id="holdings" class="holdings"></div>
+      <div id="emptyPortfolio" class="empty hidden">
+        <div class="empty-art">🃏</div>
+        <p>No cards yet.</p>
+        <button class="btn primary" data-goto="search">Search and add cards</button>
+      </div>
+    </section>
+
+    <!-- SCAN -->
+    <section id="view-scan" class="view">
+      <div class="seg" id="scanGame">
+        <button data-g="pokemon" class="on">Pokémon</button><button data-g="mtg">Magic</button><button data-g="ygo">Yu-Gi-Oh!</button>
+      </div>
+      <div class="cam" id="cam">
+        <video id="camVideo" playsinline muted autoplay></video>
+        <canvas id="camFreeze" class="hidden"></canvas>
+        <div class="guide" id="guide">
+          <span class="c tl"></span><span class="c tr"></span><span class="c bl"></span><span class="c br"></span>
+        </div>
+        <div class="market-pill hidden" id="marketPill"><small>Market</small> <b id="marketPillVal"></b></div>
+        <div class="cam-msg" id="camMsg">Hold one card inside the frame</div>
+        <div class="cam-off hidden" id="camOff">
+          <p id="camOffMsg">Camera is off.</p>
+          <button class="btn primary" id="camStart">Turn on camera</button>
+        </div>
+      </div>
+      <div class="cam-controls">
+        <label class="round-btn" for="photoInput" aria-label="Use a photo">
+          <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>
+        </label>
+        <input type="file" id="photoInput" accept="image/*" hidden>
+        <button class="shutter" id="shutter" aria-label="Scan card"><span></span></button>
+        <button class="round-btn" id="typeBtn" aria-label="Type a name instead">
+          <svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+        </button>
+      </div>
+      <div class="scan-status" id="scanStatus">Tip: good light, card flat, name and number readable.</div>
+    </section>
+
+    <!-- FLIPS -->
+    <section id="view-flips" class="view">
+      <div class="flip-sum">
+        <div><small>Profit from sales</small><b id="flipProfit">$0.00</b></div>
+        <div><small>Potential on listings</small><b id="flipPotential">$0.00</b></div>
+      </div>
+      <div class="chips" id="flipFilter">
+        <button data-f="all" class="on">All</button><button data-f="listed">Listed</button><button data-f="sold">Sold</button>
+      </div>
+      <div id="flipList" class="holdings" style="margin-top:10px"></div>
+      <div id="emptyFlips" class="empty hidden">
+        <div class="empty-art">💸</div>
+        <p>No listings yet. Scan a card, enter what the seller wants, and see your profit instantly.</p>
+        <button class="btn primary" data-goto="scan">Scan a card</button>
+      </div>
+    </section>
+
+    <!-- SEARCH -->
+    <section id="view-search" class="view">
+      <div class="seg" id="searchGame">
+        <button data-g="pokemon" class="on">Pokémon</button><button data-g="mtg">Magic</button><button data-g="ygo">Yu-Gi-Oh!</button>
+      </div>
+      <form id="searchForm" class="search-box" autocomplete="off">
+        <input id="searchInput" type="search" placeholder="Search card name…" enterkeyhint="search">
+        <button class="btn primary" type="submit">Search</button>
+      </form>
+      <div id="searchHint" class="hint">Tip for Magic: Scryfall syntax works, e.g. <code>bolt set:2xm</code></div>
+      <div id="results" class="grid"></div>
+      <div id="searchStatus" class="status"></div>
+      <button id="moreBtn" class="btn ghost wide hidden">Load more</button>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="view-settings" class="view">
+      <div class="panel">
+        <h3>Currency</h3>
+        <p>All values are shown in <b>Canadian dollars</b>. Market prices come in USD (TCGplayer) or EUR (Cardmarket) and are converted with the daily rate.</p>
+        <p id="rateInfo" class="muted"></p>
+      </div>
+      <div class="panel">
+        <h3>Prices</h3>
+        <label class="row-toggle"><span>Auto-refresh when I open the app (every 6 h)</span><input type="checkbox" id="autoRefresh"></label>
+        <button class="btn wide" id="refreshNow">Refresh all prices now</button>
+        <p class="muted small">Prices are near-mint market prices updated about once a day by the sources. For graded or special cards, set your own value on the card.</p>
+      </div>
+      <div class="panel">
+        <h3>Backup</h3>
+        <p class="muted small">Your collection is stored on this phone. Export a backup now and then (save it to Files or iCloud Drive).</p>
+        <div class="btn-row">
+          <button class="btn" id="exportBtn">Export backup</button>
+          <label class="btn" for="importFile">Import backup</label>
+          <input type="file" id="importFile" accept="application/json,.json" hidden>
+        </div>
+        <button class="btn danger wide" id="wipeBtn">Delete all data</button>
+      </div>
+      <div class="panel">
+        <h3>Data sources</h3>
+        <p class="muted small">Pokémon: TCGdex · Magic: Scryfall · Yu-Gi-Oh!: YGOPRODeck · FX: European Central Bank. Free, no account needed.</p>
+        <p class="muted small" id="versionInfo"></p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-tab="portfolio" class="on"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 13h2v7H3zm4-6h2v13H7zm4 3h2v10h-2zm4-6h2v16h-2zm4 9h2v7h-2z"/></svg>Portfolio</button>
+    <button data-tab="search"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>Search</button>
+    <button data-tab="scan" class="scan-tab"><span><svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h4V2H4a2 2 0 0 0-2 2v4h2V4zm16-2h-4v2h4v4h2V4a2 2 0 0 0-2-2zM4 16H2v4a2 2 0 0 0 2 2h4v-2H4v-4zm16 4h-4v2h4a2 2 0 0 0 2-2v-4h-2v4zM7 6h10v12H7z"/></svg></span>Scan</button>
+    <button data-tab="flips"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M11.8 10.9c-2.27-.59-3-1.2-3-2.15 0-1.09 1.01-1.85 2.7-1.85 1.78 0 2.44.85 2.5 2.1h2.21c-.07-1.72-1.12-3.3-3.21-3.81V3h-3v2.16c-1.94.42-3.5 1.68-3.5 3.61 0 2.31 1.91 3.46 4.7 4.13 2.5.6 3 1.48 3 2.41 0 .69-.49 1.79-2.7 1.79-2.06 0-2.87-.92-2.98-2.1h-2.2c.12 2.19 1.76 3.42 3.68 3.83V21h3v-2.15c1.95-.37 3.5-1.5 3.5-3.55 0-2.84-2.43-3.81-4.7-4.4z"/></svg>Flips</button>
+    <button data-tab="settings"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19.14 12.94a7.07 7.07 0 0 0 0-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.84a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 0 0-.61.22L2.67 8.48a.5.5 0 0 0 .12.64l2.03 1.58a7.07 7.07 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.3.61.22l2.39-.96c.49.38 1.03.7 1.62.94l.36 2.54c.05.24.25.42.49.42h3.84c.24 0 .45-.18.49-.42l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.48 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>Settings</button>
+  </nav>
+
+  <!-- CARD SHEET -->
+  <div id="sheetBackdrop" class="backdrop hidden"></div>
+  <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
+    <div class="grabber"></div>
+    <div id="sheetBody"></div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
